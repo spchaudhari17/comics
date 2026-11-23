@@ -21,14 +21,32 @@ const IMAGE_MODEL = "gemini-nano-banana-2.1";
 // Aisa ho to ek baar double limit ke saath dobara try karte hain.
 const MAX_COMPLETION_TOKENS_CAP = 32000;
 
+// reasoning_effort (optional) bhejo to model kam/zyada sochta hai. Model ise support
+// na kare (400) to bina iske dobara chala dete hain, taaki kuch toote nahi.
+const createWithEffortFallback = async (openai, params, label) => {
+    try {
+        return await openai.chat.completions.create(params);
+    } catch (err) {
+        const unsupported =
+            params.reasoning_effort &&
+            err?.status === 400 &&
+            /reasoning_effort|reasoning effort/i.test(err?.message || "");
+        if (!unsupported) throw err;
+
+        console.error(`⚠️ ${label}: reasoning_effort not supported, retrying without it`);
+        const { reasoning_effort, ...rest } = params;
+        return openai.chat.completions.create(rest);
+    }
+};
+
 const createTextCompletion = async (openai, params, label = "text") => {
     let maxTokens = params.max_completion_tokens;
 
     for (let attempt = 1; attempt <= 2; attempt++) {
-        const response = await openai.chat.completions.create({
+        const response = await createWithEffortFallback(openai, {
             ...params,
             max_completion_tokens: maxTokens
-        });
+        }, label);
 
         const choice = response.choices?.[0];
         const content = choice?.message?.content;

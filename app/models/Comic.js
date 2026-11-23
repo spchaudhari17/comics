@@ -52,6 +52,12 @@ const comicSchema = new mongoose.Schema({
     default: false
   },
 
+  // Script background me banti hai (progressive flow). Purane comics me field nahi hota = ready.
+  scriptStatus: { type: String, enum: ["pending", "ready", "failed"] },
+  scriptError: { type: String },
+  // Part ki info (keyTerms, storySnippet, characters, start, end) - script retry ke liye
+  partInfo: { type: Schema.Types.Mixed },
+
 
   createdAt: { type: Date, default: Date.now }
 }, { timestamps: true });

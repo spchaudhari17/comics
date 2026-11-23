@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 
-const { refinePrompt, generateComicImage, generateComicPDF, listComics, getComic, updateComicStatus, deleteComic, listUserComics, updateCountryForSeries, listComicsforPublic, addComicView, autoApproveComicAndCountry, regenerateComicPage, } = require('../app/controller/api/comicController');
+const { refinePrompt, generateComicImage, generateComicPDF, listComics, getComic, updateComicStatus, deleteComic, listUserComics, updateCountryForSeries, listComicsforPublic, addComicView, autoApproveComicAndCountry, regenerateComicPage, getSeriesScriptStatus, retryPartScript, } = require('../app/controller/api/comicController');
 const { verify_otp, forgotPassword, resendOtp, resetPassword, submitPassword, test, privacys, signupWithEmail, loginWithEmail, updatePic, profileDetails, deletePic, deleteAccount, addCoins, addGems, changePassword, updateBackgroundImage, deleteBackgroundImage, updateBio } = require('../app/controller/api/userController');
 const { authentication } = require('../app/middileware/authentication');
 const { listAllComicsAdmin, approveComicStatusAdmin, getAdminComicDetails, assignModeratorRole, deleteUser, toggleUnlimited } = require('../app/controller/api/admin/adminComicController');
@@ -97,6 +97,9 @@ router.post("/user/comics/set-status", authentication, updateComicStatus);
 router.post("/user/comics/auto-approve-country", authentication, autoApproveComicAndCountry);
 router.get("/user/my-comics", authentication, listUserComics);
 router.post("/user/regenerate-comic-page", authentication, regenerateComicPage);
+// Progressive comic: parts ki script background me banti hai
+router.get("/user/series/:seriesId/script-status", authentication, getSeriesScriptStatus);
+router.post("/user/retry-part-script", authentication, retryPartScript);
 
 
 router.post("/user/generate-faqs", generateFAQs);
