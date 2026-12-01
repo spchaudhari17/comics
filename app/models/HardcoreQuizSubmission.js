@@ -11,7 +11,9 @@ const HardcoreQuizSubmissionSchema = new Schema({
             selectedAnswer: { type: String },
             isCorrect: { type: Boolean, required: true },
             coins: { type: Number, default: 0 },  // more reward for hardcore
-            exp: { type: Number, default: 0 }     // more experience for hardcore
+            exp: { type: Number, default: 0 },    // more experience for hardcore
+            // Sirf timeout hone par set hota hai (no default → normal flow ke documents/response same rahte hain)
+            timedOut: { type: Boolean }
         }
     ],
     score: { type: Number, default: 0 },
@@ -24,6 +26,8 @@ const HardcoreQuizSubmissionSchema = new Schema({
     attemptNumber: { type: Number, default: 1 }, // 👈 NEW: track which attempt
     isActive: { type: Boolean, default: true },
     isFinished: { type: Boolean, default: false },
+    // Sirf timeout se fail hone par set hota hai (no default → normal flow same)
+    isTimedOut: { type: Boolean },
 
 }, { timestamps: true });
 

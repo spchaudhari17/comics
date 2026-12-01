@@ -398,8 +398,12 @@ const getHardcoreQuizByComic = async (req, res) => {
 
 
 
-const COINS_PER_GEM = 1800;
-const getGemsFromCoins = (coins) => Math.floor(coins / COINS_PER_GEM);
+// NOTE: Hardcore rewards sirf coins + exp dete hain. Gems kabhi coins se
+// auto-calculate nahi hote (gems sirf buy-gems / ad reward se).
+
+// Duplicate/late timeout request (jaise retry, ya wrong-answer ke turant baad timer
+// fire hona) ko naya attempt jalane se rokne ke liye window.
+const DUPLICATE_TIMEOUT_WINDOW_MS = 10 * 1000;
 
 // perfect working
 // const submitHardcoreQuiz = async (req, res) => {
@@ -553,8 +557,12 @@ const getGemsFromCoins = (coins) => Math.floor(coins / COINS_PER_GEM);
 
 const submitHardcoreQuiz = async (req, res) => {
   try {
-    const { quizId, questionId, selectedAnswer, doubleChoice } = req.body;
+    const { quizId, questionId, selectedAnswer, doubleChoice, timedOut } = req.body;
     const userId = req.user.login_data._id;
+
+    // ⏱️ Optional: question timer expire → attempt fail, rewards forfeit.
+    // Purane clients ye field nahi bhejte, unke liye behaviour same hai.
+    const isTimeout = timedOut === true || timedOut === "true";
 
     const quiz = await HardcoreQuiz.findById(quizId).populate("questions");
     if (!quiz)
@@ -588,6 +596,41 @@ const submitHardcoreQuiz = async (req, res) => {
       isActive: true,
     });
 
+    // ⏱️ Timeout aaya par koi active attempt nahi: agar pichla attempt abhi-abhi
+    // isi question pe khatam hua tha to ye duplicate/late request hai → naya
+    // attempt mat jalao, kuch change mat karo.
+    if (!submission && isTimeout) {
+      const lastFinished = allSubs
+        .filter((s) => s.isFinished)
+        .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))[0];
+      const lastAnswer = lastFinished?.answers?.[lastFinished.answers.length - 1];
+
+      const isDuplicateTimeout =
+        !!lastAnswer &&
+        lastAnswer.questionId.toString() === questionId &&
+        !lastAnswer.isCorrect &&
+        Date.now() - new Date(lastFinished.updatedAt).getTime() < DUPLICATE_TIMEOUT_WINDOW_MS;
+
+      if (isDuplicateTimeout) {
+        return res.json({
+          message: "Attempt already ended.",
+          result: {
+            questionId,
+            isCorrect: false,
+            correctAnswer: question.correctAnswer,
+            coins: 0,
+            exp: 0,
+          },
+          currentScore: lastFinished.score,
+          totalQuestions: quiz.questions.length,
+          coinsEarned: 0,
+          expEarned: 0,
+          hasHardCoreChanceLeft: finishedAttempts < allowedAttempts ? 1 : 0,
+          hasAttemptedAllQuestion: false,
+        });
+      }
+    }
+
     if (!submission) {
       submission = await HardcoreQuizSubmission.create({
         quizId,
@@ -615,8 +658,8 @@ const submitHardcoreQuiz = async (req, res) => {
       });
     }
 
-    // Evaluate answer
-    const isCorrect = question.correctAnswer === selectedAnswer;
+    // Evaluate answer (timeout = hamesha fail, selectedAnswer ignore)
+    const isCorrect = !isTimeout && question.correctAnswer === selectedAnswer;
     let coins = 0;
     let exp = 0;
 
@@ -630,21 +673,23 @@ const submitHardcoreQuiz = async (req, res) => {
 
       if (doubleChoice) submission.currentMultiplier *= 2;
     } else {
-      // ❌ Wrong → whole attempt fails
+      // ❌ Wrong / ⏱️ Timeout → whole attempt fails, accumulated rewards forfeit
       submission.isActive = false;
       submission.isFinished = true;
       submission.coinsEarned = 0;
       submission.expEarned = 0;
       submission.currentMultiplier = 1;
+      if (isTimeout) submission.isTimedOut = true;
     }
 
     // Save answer
     submission.answers.push({
       questionId,
-      selectedAnswer,
+      selectedAnswer: isTimeout ? null : selectedAnswer,
       isCorrect,
       coins,
       exp,
+      ...(isTimeout ? { timedOut: true } : {}), // normal answers ka shape same
     });
     await submission.save();
 
@@ -677,13 +722,11 @@ const submitHardcoreQuiz = async (req, res) => {
 
       // Only latest attempt coins merge
       if (!submission.hasMergedToWallet) {
-        const user = await User.findById(userId);
-
-        user.coins += submission.coinsEarned; // attempt-2 coins only
-        user.exp += submission.expEarned;
-        user.gems = getGemsFromCoins(user.coins);
-
-        await user.save();
+        // Atomic $inc: sirf coins + exp (gems untouched)
+        await User.updateOne(
+          { _id: userId },
+          { $inc: { coins: submission.coinsEarned, exp: submission.expEarned } } // attempt-2 coins only
+        );
 
         submission.hasMergedToWallet = true;
         await submission.save();
@@ -703,7 +746,7 @@ const submitHardcoreQuiz = async (req, res) => {
 
     res.json({
       message: !isCorrect
-        ? "Wrong answer! You lost all coins."
+        ? (isTimeout ? "Time's up! You lost all coins." : "Wrong answer! You lost all coins.")
         : hasAttemptedAllQuestion
           ? "Congrats! All questions completed. Rewards merged!"
           : "Correct answer! Continue...",
@@ -798,21 +841,30 @@ const finishHardcoreQuiz = async (req, res) => {
       });
     }
 
-    // 6️⃣ Merge coins only from this attempt
-    const user = await User.findById(userId);
+    // 6️⃣ Atomic claim: attempt ko pehle close karo, taaki parallel finish
+    //    calls me rewards do baar merge na ho
+    const claimed = await HardcoreQuizSubmission.findOneAndUpdate(
+      { _id: submission._id, isActive: true },
+      { $set: { isActive: false, isFinished: true } },
+      { new: true }
+    );
 
-    if (submission.score > 0) {
-      user.coins += submission.coinsEarned;
-      user.exp += submission.expEarned;
-      user.gems = Math.floor(user.coins / 1800);
-      await user.save();
+    if (!claimed) {
+      return res.json({
+        message: "Quiz already finished and rewards merged.",
+        coinsEarned: submission.coinsEarned,
+        expEarned: submission.expEarned,
+      });
     }
+    submission = claimed;
 
-    // Mark attempt complete
-    submission.isActive = false;
-    submission.isFinished = true;
-    submission.hasMergedToWallet = true;
-    await submission.save();
+    // Merge coins only from this attempt (atomic $inc, sirf coins + exp — gems untouched)
+    if (submission.score > 0) {
+      await User.updateOne(
+        { _id: userId },
+        { $inc: { coins: submission.coinsEarned, exp: submission.expEarned } }
+      );
+    }
 
     // 7️⃣ Update chances using per-user allowed attempts
     const finishedCount = await HardcoreQuizSubmission.countDocuments({
@@ -884,7 +936,7 @@ const POWER_CARD_COSTS = {
 
 const buyPowerCard = async (req, res) => {
   try {
-    const { powerType, quantity = 1 } = req.body;
+    const { powerType } = req.body;
     const userId = req.user.login_data._id;
 
     // Validate input
@@ -895,33 +947,40 @@ const buyPowerCard = async (req, res) => {
       });
     }
 
-    const user = await User.findById(userId);
-    if (!user)
+    // quantity: default 1, sirf positive integer (negative se coins badh jaate the)
+    const quantity = req.body.quantity === undefined ? 1 : Number(req.body.quantity);
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      return res.status(400).json({
+        error: true,
+        message: "Invalid quantity.",
+      });
+    }
+
+    const exists = await User.exists({ _id: userId });
+    if (!exists)
       return res.status(404).json({ error: true, message: "User not found" });
 
     const cost = POWER_CARD_COSTS[powerType] * quantity;
 
-    // Check coins
-    if (user.coins < cost) {
+    // Atomic: coins check + deduct + card add ek hi operation me
+    // (Deduct coins ONLY — gems will stay same)
+    const user = await User.findOneAndUpdate(
+      { _id: userId, coins: { $gte: cost } },
+      { $inc: { coins: -cost, [`powerCards.${powerType}`]: quantity } },
+      { new: true }
+    );
+
+    if (!user) {
       return res.status(400).json({
         error: true,
         message: `Not enough coins. You need ${cost} coins.`,
       });
     }
 
-    // Deduct coins ONLY — gems will stay same
-    user.coins -= cost;
-
-    // Add power card
-    user.powerCards[powerType] =
-      (user.powerCards[powerType] || 0) + quantity;
-
-    await user.save();
-
     res.json({
       message: `Purchased ${quantity} ${powerType} power card(s) successfully.`,
       powerType,
-      quantity,
+      quantity: req.body.quantity === undefined ? 1 : req.body.quantity, // jo client ne bheja wahi echo (pehle jaisa)
       cost,
       wallet: { coins: user.coins, gems: user.gems }, // gems same
       powerCards: user.powerCards,
@@ -950,26 +1009,33 @@ const usePowerCard = async (req, res) => {
       });
     }
 
-    const user = await User.findById(userId);
-    if (!user)
+    const exists = await User.exists({ _id: userId });
+    if (!exists)
       return res.status(404).json({ error: true, message: "User not found" });
 
-    // Check or auto-buy
-    if ((user.powerCards[powerType] || 0) <= 0) {
+    // Atomic: pehle owned card use karo, nahi hai to coins se auto-buy
+    // (gems kabhi recalculate nahi hote)
+    const cardPath = `powerCards.${powerType}`;
+    let user = await User.findOneAndUpdate(
+      { _id: userId, [cardPath]: { $gt: 0 } },
+      { $inc: { [cardPath]: -1 } },
+      { new: true }
+    );
+
+    if (!user) {
       const cost = POWER_CARD_COSTS[powerType];
-      if (user.coins < cost) {
+      user = await User.findOneAndUpdate(
+        { _id: userId, coins: { $gte: cost } },
+        { $inc: { coins: -cost } },
+        { new: true }
+      );
+      if (!user) {
         return res.status(400).json({
           error: true,
           message: `You don’t have this power card and not enough coins (${cost} required).`,
         });
       }
-      user.coins -= cost;
-      user.gems = getGemsFromCoins(user.coins);
-    } else {
-      user.powerCards[powerType] -= 1;
     }
-
-    await user.save();
 
     // Apply card effect
     let effect = {};
@@ -1025,33 +1091,39 @@ const GEM_CONVERSION_RATE = 1800; // 1 Gem = 1800 Coins
 
 const buyGems = async (req, res) => {
   try {
-    const { gemsToBuy } = req.body;
     const userId = req.user.login_data._id;
 
-    if (!gemsToBuy || gemsToBuy <= 0) {
+    // Sirf whole number gems (1, 2, ...). "1" string bhi chalega (pehle string
+    // aane par gems concatenate ho jaate the, 0.5 jaise fraction bhi pass ho jaate the)
+    const gemsToBuy = Number(req.body.gemsToBuy);
+    if (!Number.isInteger(gemsToBuy) || gemsToBuy <= 0) {
       return res.status(400).json({
         error: true,
         message: "Invalid number of gems to buy.",
       });
     }
 
-    const user = await User.findById(userId);
-    if (!user)
+    const exists = await User.exists({ _id: userId });
+    if (!exists)
       return res.status(404).json({ error: true, message: "User not found" });
 
-    const costInCoins = gemsToBuy * GEM_CONVERSION_RATE;
+    const costInCoins = gemsToBuy * GEM_CONVERSION_RATE; // 1 gem = exactly 1800 coins
 
-    if (user.coins < costInCoins) {
+    // 💰 Atomic: balance check + coins deduct + gems add ek hi DB operation me.
+    // Parallel/duplicate requests balance se zyada kabhi deduct nahi kar sakte,
+    // aur exp touch nahi hota.
+    const user = await User.findOneAndUpdate(
+      { _id: userId, coins: { $gte: costInCoins } },
+      { $inc: { coins: -costInCoins, gems: gemsToBuy } },
+      { new: true }
+    );
+
+    if (!user) {
       return res.status(400).json({
         error: true,
         message: `Not enough coins. You need ${costInCoins} coins to buy ${gemsToBuy} gem(s).`,
       });
     }
-
-    // 💰 Deduct coins and add gems
-    user.coins -= costInCoins;
-    user.gems += gemsToBuy;
-    await user.save();
 
     res.json({
       success: true,
@@ -1194,9 +1266,20 @@ const buyHardcoreQuestion = async (req, res) => {
       });
     }
 
-    // 8️⃣ Deduct gems
-    user.gems -= gemCost;
-    await user.save();
+    // 8️⃣ Deduct gems (atomic — parallel wallet updates overwrite nahi honge)
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: userId, gems: { $gte: gemCost } },
+      { $inc: { gems: -gemCost } },
+      { new: true }
+    );
+    if (!updatedUser) {
+      return res.status(400).json({
+        error: true,
+        message: `Not enough gems. ${gemCost} gem(s) required to buy this ${difficulty} question.`,
+        requiredGems: gemCost,
+        userGems: user.gems,
+      });
+    }
 
     // 9️⃣ Mark question as unlocked
     submission.unlockedQuestions.push(questionId);
@@ -1214,7 +1297,7 @@ const buyHardcoreQuestion = async (req, res) => {
         correctAnswer: boughtQuestion.correctAnswer,
       },
       spentGems: gemCost,
-      remainingGems: user.gems,
+      remainingGems: updatedUser.gems,
     });
   } catch (error) {
     console.error("❌ Buy Question Error:", error);

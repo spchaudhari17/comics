@@ -32,20 +32,8 @@ const calculateReward = (difficulty, timeTaken, isCorrect) => {
   return { coins, exp };
 };
 
-// 4️⃣ Gem conversion (1800 coins = 1 gem)
-const COINS_PER_GEM = 1800;
-
-const getGemsFromCoins = (coins) => {
-  return Math.floor(coins / COINS_PER_GEM);
-};
-
-
-const calculateGemReward = (previousCoins, newTotalCoins) => {
-  const prevGems = Math.floor(previousCoins / COINS_PER_GEM);
-  const newGems = Math.floor(newTotalCoins / COINS_PER_GEM);
-  return newGems - prevGems; // new gems earned this time
-};
-
+// NOTE: Quiz rewards sirf coins + exp dete hain. Gems kabhi coins se auto-calculate
+// nahi hote — gems sirf buy-gems (1800 coins = 1 gem) ya ad reward se milte hain.
 
 
 const submitQuiz = async (req, res) => {
@@ -122,19 +110,22 @@ const submitQuiz = async (req, res) => {
     let coinsEarned = 0;
     let expEarned = 0;
 
-    const user = await User.findById(userId);
-    if (!user) return res.status(404).json({ error: "User not found" });
-
+    let user;
     if (isFirstAttempt) {
       coinsEarned = totalCoins;
       expEarned = totalExp;
 
-      user.coins += totalCoins;
-      user.exp += totalExp;
-      user.gems = getGemsFromCoins(user.coins);
-
-      await user.save();
+      // Atomic $inc: sirf coins + exp (gems untouched). Isse parallel wallet
+      // updates (jaise buy-gems) overwrite nahi hote.
+      user = await User.findByIdAndUpdate(
+        userId,
+        { $inc: { coins: totalCoins, exp: totalExp } },
+        { new: true }
+      );
+    } else {
+      user = await User.findById(userId);
     }
+    if (!user) return res.status(404).json({ error: "User not found" });
 
     // 🎯 6. Response (same format)
     res.json({
@@ -248,8 +239,7 @@ const doubleRewards = async (req, res) => {
       });
     }
 
-    // 2️⃣ Already applied? stop here
-    if (submission.isDoubleRewardApplied === true) {
+    const sendAlreadyApplied = async (score) => {
       const user = await User.findById(userId);
 
       return res.json({
@@ -257,13 +247,18 @@ const doubleRewards = async (req, res) => {
         message: "Double reward already applied.",
         coinsEarned: 0,
         expEarned: 0,
-        score: submission.score,
+        score,
         currentWallet: {
           coins: user.coins,
           exp: user.exp,
           gems: user.gems,
         }
       });
+    };
+
+    // 2️⃣ Already applied? stop here
+    if (submission.isDoubleRewardApplied === true) {
+      return sendAlreadyApplied(submission.score);
     }
 
     // 3️⃣ Calculate double
@@ -271,16 +266,24 @@ const doubleRewards = async (req, res) => {
     const doubleCoins = submission.coinsEarned;
     const doubleExp = submission.expEarned;
 
-    // 4️⃣ Update submission with double reward
-    submission.score = doubleScore;
-    submission.isDoubleRewardApplied = true;
-    await submission.save();
+    // 4️⃣ Atomic claim: parallel requests me bhi double reward sirf ek baar
+    const claimed = await QuizSubmission.findOneAndUpdate(
+      { _id: submission._id, isDoubleRewardApplied: { $ne: true } },
+      { $set: { isDoubleRewardApplied: true, score: doubleScore } },
+      { new: true }
+    );
+    if (!claimed) {
+      const latest = await QuizSubmission.findById(submission._id);
+      return sendAlreadyApplied(latest ? latest.score : submission.score);
+    }
 
-    // 5️⃣ Update user wallet
-    const user = await User.findById(userId);
-    user.coins += doubleCoins;
-    user.exp += doubleExp;
-    await user.save();
+    // 5️⃣ Update user wallet (atomic, sirf coins + exp)
+    const user = await User.findByIdAndUpdate(
+      userId,
+      { $inc: { coins: doubleCoins, exp: doubleExp } },
+      { new: true }
+    );
+    if (!user) return res.status(404).json({ error: "User not found" });
 
     return res.json({
       error: false,

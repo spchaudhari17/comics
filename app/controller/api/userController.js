@@ -1358,16 +1358,22 @@ const addGems = async (req, res) => {
         }
 
         // ✅ 3️⃣ Give gems + Log this ad
-        user.gems += 2;
         adLogs.push(now);
-        user.adLogs = adLogs;
 
-        await user.save();
+        // Atomic $inc: parallel wallet updates (buy-gems etc.) overwrite nahi honge
+        const updatedUser = await Users.findByIdAndUpdate(
+            userId,
+            { $inc: { gems: 2 }, $set: { adLogs } },
+            { new: true }
+        );
+        if (!updatedUser) {
+            return res.status(404).json({ success: false, message: 'User not found' });
+        }
 
         return res.json({
             success: true,
             message: "Gems increased by 2 (Ad viewed successfully).",
-            gems: user.gems,
+            gems: updatedUser.gems,
             adsShownToday: adLogs.length,
             nextAdAvailableAt: new Date(now.getTime() + 10 * 60 * 1000),
         });
