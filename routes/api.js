@@ -5,6 +5,7 @@ const multer = require('multer');
 const { refinePrompt, generateComicImage, generateComicPDF, listComics, getComic, updateComicStatus, deleteComic, listUserComics, updateCountryForSeries, listComicsforPublic, addComicView, autoApproveComicAndCountry, regenerateComicPage, getSeriesScriptStatus, retryPartScript, } = require('../app/controller/api/comicController');
 const { verify_otp, forgotPassword, resendOtp, resetPassword, submitPassword, test, privacys, signupWithEmail, loginWithEmail, updatePic, profileDetails, deletePic, deleteAccount, addCoins, addGems, changePassword, updateBackgroundImage, deleteBackgroundImage, updateBio } = require('../app/controller/api/userController');
 const { authentication } = require('../app/middileware/authentication');
+const { isAdmin } = require('../app/middileware/isAdmin');
 const { listAllComicsAdmin, approveComicStatusAdmin, getAdminComicDetails, assignModeratorRole, deleteUser, toggleUnlimited } = require('../app/controller/api/admin/adminComicController');
 const { generateQuiz, getQuizByComic, publishQuiz } = require('../app/controller/api/quizController');
 const { submitQuiz, doubleRewards } = require('../app/controller/api/submitQuizController');
@@ -123,10 +124,10 @@ router.get("/user/concepts/:conceptId/comics", getComicsByConcept);
 router.patch("/user/add-coins", authentication, addCoins);
 router.patch("/user/add-gems", authentication, addGems);
 
-router.post("/user/impression", createImpression);
-router.post("/user/ecpm", upsertEcpm);   // create/update
-router.get("/user/ecpm", listEcpm);      // list all
-router.get("/user/revenue/comics", comicRevenueReport);
+router.post("/user/impression", authentication, createImpression);
+router.post("/user/ecpm", authentication, isAdmin, upsertEcpm);   // create/update (admin only)
+router.get("/user/ecpm", authentication, isAdmin, listEcpm);      // list all (admin only)
+router.get("/user/revenue/comics", authentication, isAdmin, comicRevenueReport); // admin only
 
 
 
