@@ -9,6 +9,16 @@ const path = require("path");
 const fileUpload = require("express-fileupload");
 const connectToDatabase = require('./config/database.js');
 const app = express();
+const helmet = require("helmet");
+const { mongoSanitize } = require("./app/middileware/sanitize.js");
+
+// Security headers. CSP band (hbs pages me inline script), CORP cross-origin (comics images doosre domain pe load hoti hain)
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+  crossOriginEmbedderPolicy: false,
+}));
+app.disable("x-powered-by");
 const webhookRoutes = require("./app/controller/api/webhook.js");
 const foundingTeacherwebhookRoutes = require("./app/controller/api/foundingTeacherWebhook.js");
 const editCreditsWebhookRoutes = require("./app/controller/api/editCreditsWebhook.js");
@@ -76,6 +86,9 @@ app.use(bodyParser.json())
 app.use(fileUpload({
   limits: { fileSize: 50 * 1024 * 1024 }, //  50MB allowed
 }));
+// NoSQL injection se bachav: body me "$" wali keys hatao (webhooks upar mount hain, unpe asar nahi).
+// fileUpload ke BAAD — taaki multipart/form-data ki body bhi saaf ho.
+app.use(mongoSanitize);
 
 
 app.use("/api", router)

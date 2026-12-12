@@ -1,3 +1,4 @@
+const { escapeRegex: escRx } = require("../../../utils/escapeRegex");
 const Country = require("../../models/Country");
 
 
@@ -20,7 +21,7 @@ const getAllCountries = async (req, res) => {
     // Build search filter (case-insensitive, ignoring emojis)
     const filter = {};
     if (search && search.trim()) {
-      filter.label = { $regex: search.trim(), $options: "i" };
+      filter.label = { $regex: escRx(search.trim()), $options: "i" };
     }
 
     // Fetch countries

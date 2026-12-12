@@ -8,7 +8,13 @@ let upload_files = async (folder, files)=>{
 
         let image = files;
         let dateTime = Date.now();
-        let imageName = dateTime + "_" + image.name
+        // File name saaf karo: "../", "/", special chars se S3 key me gadbad na ho
+        let safeName = String(image.name || "file")
+            .split(/[\\/]/).pop()
+            .replace(/[^a-zA-Z0-9._-]/g, "_")
+            .replace(/^\.+/, "")
+            .slice(-100) || "file";
+        let imageName = dateTime + "_" + safeName
 
         AWS.config.update({
             accessKeyId: process.env.AWS_KEY,

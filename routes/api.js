@@ -5,7 +5,8 @@ const multer = require('multer');
 const { refinePrompt, generateComicImage, generateComicPDF, listComics, getComic, updateComicStatus, deleteComic, listUserComics, updateCountryForSeries, listComicsforPublic, addComicView, autoApproveComicAndCountry, regenerateComicPage, getSeriesScriptStatus, retryPartScript, } = require('../app/controller/api/comicController');
 const { verify_otp, forgotPassword, resendOtp, resetPassword, submitPassword, test, privacys, signupWithEmail, loginWithEmail, updatePic, profileDetails, deletePic, deleteAccount, addCoins, addGems, changePassword, updateBackgroundImage, deleteBackgroundImage, updateBio } = require('../app/controller/api/userController');
 const { authentication } = require('../app/middileware/authentication');
-const { isAdmin } = require('../app/middileware/isAdmin');
+const { isAdmin, isAdminPanel } = require('../app/middileware/isAdmin');
+const { loginLimiter, otpLimiter } = require('../app/middileware/rateLimit');
 const { listAllComicsAdmin, approveComicStatusAdmin, getAdminComicDetails, assignModeratorRole, deleteUser, toggleUnlimited } = require('../app/controller/api/admin/adminComicController');
 const { generateQuiz, getQuizByComic, publishQuiz } = require('../app/controller/api/quizController');
 const { submitQuiz, doubleRewards } = require('../app/controller/api/submitQuizController');
@@ -34,12 +35,12 @@ const { generateBundleThumbnail, uploadBundleThumbnail, getMyBundleThumbnails } 
 
 //******************************** routes started from here ***************************** */
 // Website routes (email based)
-router.post('/user/register', signupWithEmail)
-router.post('/user/login', loginWithEmail)
+router.post('/user/register', otpLimiter, signupWithEmail)
+router.post('/user/login', loginLimiter, loginWithEmail)
 
 // App routes (username based)
 router.post('/app/register', signupWithUsername)
-router.post('/app/login', loginWithUsername)
+router.post('/app/login', loginLimiter, loginWithUsername)
 
 
 // ------------------------------
@@ -58,12 +59,12 @@ router.post('/user/removeAllStudents', authentication, removeAllStudents);
 // ----------------------------------------
 
 
-router.post('/user/forgotPassword', forgotPassword)
-router.post('/user/resetPassword', resetPassword)
-router.post('/user/resendOtp', resendOtp)
-router.post('/user/verify_otp', verify_otp)
-router.post('/user/submitPassword', submitPassword)
-router.post('/user/test', test)
+router.post('/user/forgotPassword', otpLimiter, forgotPassword)
+router.post('/user/resetPassword', loginLimiter, resetPassword)
+router.post('/user/resendOtp', otpLimiter, resendOtp)
+router.post('/user/verify_otp', loginLimiter, verify_otp)
+router.post('/user/submitPassword', loginLimiter, submitPassword)
+router.post('/user/test', authentication, isAdmin, test)
 //******************************** Authentication started from here ***************************** */
 router.post('/user/updatePic', authentication, updatePic)
 router.post('/user/deletePic', authentication, deletePic)
@@ -76,24 +77,24 @@ router.post('/user/changePassword', authentication, changePassword)
 
 
 //******************************** Prompt routes started from here ***************************** */
-router.post("/user/create-themes", createTheme);
-router.post("/user/create-styles", createStyle);
-router.post("/user/update-style", updateStyle);
+router.post("/user/create-themes", authentication, isAdmin, createTheme);
+router.post("/user/create-styles", authentication, isAdmin, createStyle);
+router.post("/user/update-style", authentication, isAdmin, updateStyle);
 router.get("/user/getAllThemes", getAllThemes);
 router.get("/user/getAllStyles", getAllStyles);
 
 //******************************** Subject routes started from here ***************************** */
-router.post("/user/create-subject", createSubject);
-router.post("/user/delete-subject", deleteSubject);
+router.post("/user/create-subject", authentication, isAdmin, createSubject);
+router.post("/user/delete-subject", authentication, isAdmin, deleteSubject);
 router.get("/user/getallSubject", getAllSubjects);
 router.get("/user/getAllSubjectsForWeb", getAllSubjectsForWeb);
-router.post("/user/update-subject", updateSubject);
-router.post("/user/subject-priority", saveSubjectPriority);
+router.post("/user/update-subject", authentication, isAdmin, updateSubject);
+router.post("/user/subject-priority", authentication, isAdmin, saveSubjectPriority);
 
 //******************************** Prompt routes started from here ***************************** */
 router.post("/user/refine-prompt", authentication, refinePrompt)
 router.post("/user/generate-comic", authentication, generateComicImage)
-router.post("/user/generateComicPDF", generateComicPDF)
+router.post("/user/generateComicPDF", authentication, generateComicPDF)
 router.post("/user/comics/set-status", authentication, updateComicStatus);
 router.post("/user/comics/auto-approve-country", authentication, autoApproveComicAndCountry);
 router.get("/user/my-comics", authentication, listUserComics);
@@ -103,8 +104,8 @@ router.get("/user/series/:seriesId/script-status", authentication, getSeriesScri
 router.post("/user/retry-part-script", authentication, retryPartScript);
 
 
-router.post("/user/generate-faqs", generateFAQs);
-router.post("/user/generate-didyouknow", generateDidYouKnow);
+router.post("/user/generate-faqs", authentication, generateFAQs);
+router.post("/user/generate-didyouknow", authentication, generateDidYouKnow);
 router.get("/user/comic-faqs/:comicId", listFAQs);
 router.get("/user/comic-didyouknow/:comicId", listDidYouKnow);
 
@@ -140,14 +141,14 @@ router.post("/user/parent-remove-children", authentication, removeChild);
 
 //******************************** admin routes routes started from here ***************************** */
 
-router.get("/admin/comics", authentication, listAllComicsAdmin);
-router.post("/admin/comics/status", authentication, approveComicStatusAdmin);
-router.get("/admin/getAllUsers", authentication, getAllUsers);
-router.get("/admin/comics/:id", authentication, getAdminComicDetails);
-router.put("/admin/update-country", authentication, updateCountryForSeries);
-router.post("/admin/assign-moderator", authentication, assignModeratorRole);
-router.post("/admin/deleteUser", authentication, deleteUser)
-router.post("/admin/unlimited", authentication, toggleUnlimited);
+router.get("/admin/comics", authentication, isAdminPanel, listAllComicsAdmin);
+router.post("/admin/comics/status", authentication, isAdminPanel, approveComicStatusAdmin);
+router.get("/admin/getAllUsers", authentication, isAdmin, getAllUsers);
+router.get("/admin/comics/:id", authentication, isAdminPanel, getAdminComicDetails);
+router.put("/admin/update-country", authentication, isAdminPanel, updateCountryForSeries);
+router.post("/admin/assign-moderator", authentication, isAdmin, assignModeratorRole);
+router.post("/admin/deleteUser", authentication, isAdmin, deleteUser)
+router.post("/admin/unlimited", authentication, isAdmin, toggleUnlimited);
 
 
 //******************************** quiz routes routes started from here ***************************** */
@@ -187,8 +188,8 @@ router.get("/user/privacy", privacys);
 router.get("/user/countries", getAllCountries);
 
 router.post("/user/contact", createContact);
-router.get("/user/contacts", getAllContacts);
-router.delete("/user/contact/:id", deleteContact);
+router.get("/user/contacts", authentication, isAdminPanel, getAllContacts);
+router.delete("/user/contact/:id", authentication, isAdminPanel, deleteContact);
 
 //******************************** subscription routes routes started from here ***************************** */
 
@@ -219,7 +220,7 @@ router.post("/user/publishBundle", authentication, publishBundle);
 router.get("/user/getTeacherBundles", authentication, getTeacherBundles);
 router.get("/user/mySales", authentication, getMySales);
 router.get("/user/getMarketplace", getMarketplace);
-router.post("/user/marketplace-status", getMarketplaceStatus);
+router.post("/user/marketplace-status", authentication, getMarketplaceStatus);
 router.get("/user/getMyPurchases", authentication, getMyPurchases);
 router.get("/user/getTeacherSalesDashboard", authentication, getTeacherSalesDashboard);
 
@@ -263,26 +264,26 @@ router.get("/teacher/get-founding-teacher-payment-details", authentication, getF
 
 //******************************** coupon routes routes started from here ***************************** */
 
-router.post("/admin/coupon/create", authentication, createCoupon);
+router.post("/admin/coupon/create", authentication, isAdmin, createCoupon);
 
-router.get("/admin/coupon/list", authentication, getCoupons);
+router.get("/admin/coupon/list", authentication, getCoupons); // Offers page (normal users) bhi use karta hai
 
-router.get("/admin/coupon/details/:couponId", authentication, getCouponDetails);
+router.get("/admin/coupon/details/:couponId", authentication, isAdmin, getCouponDetails);
 
-router.put("/admin/coupon/update/:couponId", authentication, updateCoupon);
+router.put("/admin/coupon/update/:couponId", authentication, isAdmin, updateCoupon);
 
-router.delete("/admin/coupon/delete/:couponId", authentication, deleteCoupon);
+router.delete("/admin/coupon/delete/:couponId", authentication, isAdmin, deleteCoupon);
 
 
-router.post("/admin/coupon-banner/create", authentication, createCouponBanner);
+router.post("/admin/coupon-banner/create", authentication, isAdmin, createCouponBanner);
 
-router.get("/admin/coupon-banner/list", authentication, getCouponBanners);
+router.get("/admin/coupon-banner/list", authentication, isAdmin, getCouponBanners);
 
-router.get("/admin/coupon-banner/details/:bannerId", authentication, getCouponBannerDetails);
+router.get("/admin/coupon-banner/details/:bannerId", authentication, isAdmin, getCouponBannerDetails);
 
-router.put("/admin/coupon-banner/update/:bannerId", authentication, updateCouponBanner);
+router.put("/admin/coupon-banner/update/:bannerId", authentication, isAdmin, updateCouponBanner);
 
-router.delete("/admin/coupon-banner/delete/:bannerId", authentication, deleteCouponBanner);
+router.delete("/admin/coupon-banner/delete/:bannerId", authentication, isAdmin, deleteCouponBanner);
 router.get("/coupon-banner/active", getActiveCouponBanner);
 
 //******************************** subscription ends routes routes started from here ***************************** */

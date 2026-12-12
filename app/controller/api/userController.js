@@ -203,7 +203,11 @@ const verify_otp = async (req, res) => {
 
         var reset_keys = crypto.randomBytes(20).toString('hex');
 
-        login_data = data
+        // JWT me password hash / otp / reset_key nahi jaana chahiye (JWT koi bhi decode kar sakta hai)
+        const login_data = data.toObject();
+        for (const f of ["password", "plain_password", "otp", "otp_attempts", "otp_window_at", "otp_generated_at", "reset_key", "login_location"]) {
+            delete login_data[f];
+        }
 
         const token = jwt.sign({ login_data }, process.env.JWTKEY, {
             algorithm: "HS256",
@@ -499,7 +503,8 @@ const resendOtp = async (req, res) => {
 const resetPassword = async (req, res) => {
     try {
         const { reset_key, password } = req.body;
-        if (!reset_key || !password) {
+        // Sirf string allow — object ({"$ne": null}) bhej kar NoSQL injection na ho
+        if (typeof reset_key !== "string" || typeof password !== "string" || !reset_key.trim() || !password) {
             return res.status(400).json({ error: true, message: "Reset key & password required" });
         }
 
@@ -523,7 +528,8 @@ const submitPassword = async (req, res) => {
 
     const { token = '' } = req.body
 
-    if (token == '') {
+    // Sirf string allow (NoSQL injection se bachav)
+    if (typeof token !== 'string' || token.trim() == '' || typeof req.body.password !== 'string') {
 
         return res.send({ "error": true, 'status': 201, "message": "Reset key is required.", "message_desc": "Reset key is required." })
 
@@ -582,7 +588,7 @@ const test = async (req, res) => {
             "image/jpeg",
             "image/jpg",
             "image/png",
-            "image/svg+xml",
+            // "image/svg+xml" hata diya — SVG me script ho sakta hai (XSS)
             "image/webp"
         ];
         if (!allowedMimes.includes(image.mimetype)) {
@@ -656,7 +662,7 @@ const updatePic = async (req, res) => {
             "image/jpeg",
             "image/jpg",
             "image/png",
-            "image/svg+xml",
+            // "image/svg+xml" hata diya — SVG me script ho sakta hai (XSS)
             "image/webp"
         ];
         if (!allowedMimes.includes(image.mimetype)) {
@@ -664,7 +670,7 @@ const updatePic = async (req, res) => {
                 error: true,
                 status: 201,
                 message: "Invalid image type.",
-                message_desc: "Allowed only gif, jpeg, png, svg, webp."
+                message_desc: "Allowed only gif, jpeg, png, webp."
             });
         }
 
@@ -1283,15 +1289,37 @@ const addCoins = async (req, res) => {
             return res.status(401).json({ success: false, message: 'Not authenticated' });
         }
 
-        // Increment coins atomically by 10
-        const updatedUser = await Users.findByIdAndUpdate(
-            userId,
-            { $inc: { coins: 2000 } },
+        // 🔒 Limit: din me max COINS_MAX_PER_DAY baar, aur do calls ke beech COINS_COOLDOWN_MS ka gap
+        const COINS_MAX_PER_DAY = 10;
+        const COINS_COOLDOWN_MS = 60 * 1000;
+
+        const now = new Date();
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+
+        // Purane din ke logs hatao
+        await Users.updateOne({ _id: userId }, { $pull: { coinLogs: { $lt: todayStart } } });
+
+        // Atomic: limit/cooldown ki condition filter me hai, parallel requests se bypass nahi hoga
+        const updatedUser = await Users.findOneAndUpdate(
+            {
+                _id: userId,
+                [`coinLogs.${COINS_MAX_PER_DAY - 1}`]: { $exists: false },
+                coinLogs: { $not: { $elemMatch: { $gte: new Date(now.getTime() - COINS_COOLDOWN_MS) } } }
+            },
+            { $inc: { coins: 2000 }, $push: { coinLogs: now } },
             { new: true, runValidators: true }
-        ).select('-password -plain_password');
+        ).select('-password -plain_password -coinLogs');
 
         if (!updatedUser) {
-            return res.status(404).json({ success: false, message: 'User not found' });
+            const exists = await Users.exists({ _id: userId });
+            if (!exists) {
+                return res.status(404).json({ success: false, message: 'User not found' });
+            }
+            return res.status(429).json({
+                success: false,
+                message: `Coin reward limit reached. Max ${COINS_MAX_PER_DAY} per day, 1 per minute.`
+            });
         }
 
         return res.json({

@@ -66,6 +66,9 @@ var UserSchema = new mongoose.Schema({
 
     adLogs: { type: [Date], default: [] },
 
+    // add-coins reward ka log (daily limit ke liye)
+    coinLogs: { type: [Date], default: [] },
+
     isUnlimited: { type: Boolean, default: false },
 
     // Billing

@@ -1,3 +1,4 @@
+const { escapeRegex: escRx } = require("../../../utils/escapeRegex");
 const { upload_files, deleteFiles } = require("../../../helper/helper");
 const Comic = require("../../models/Comic");
 const Subject = require("../../models/Subject");
@@ -68,7 +69,7 @@ const getAllSubjectsForWeb = async (req, res) => {
     if (search) {
       pipeline.push({
         $match: {
-          name: { $regex: search, $options: "i" }
+          name: { $regex: escRx(search), $options: "i" }
         }
       });
     }
@@ -210,7 +211,7 @@ const getAllSubjectsForWeb = async (req, res) => {
 //     if (search) {
 //       pipeline.push({
 //         $match: {
-//           name: { $regex: search, $options: "i" }
+//           name: { $regex: escRx(search), $options: "i" }
 //         }
 //       });
 //     }
@@ -773,7 +774,7 @@ const getAllSubjects = async (req, res) => {
       pipeline.push({
         $match: {
           name: {
-            $regex: search.trim(),
+            $regex: escRx(search.trim()),
             $options: "i",
           },
         },
@@ -1600,7 +1601,7 @@ const getConceptsBySubject = async (req, res) => {
     ) {
       comicMatch.grade = {
         $regex: new RegExp(
-          `^${grade.trim()}$`,
+          `^${escRx(grade.trim())}$`,
           "i"
         ),
       };
@@ -1774,7 +1775,7 @@ const getComicsByConcept = async (req, res) => {
     }
 
     if (grade && grade.trim() !== "") {
-      matchQuery.grade = { $regex: new RegExp(`^${grade.trim()}$`, "i") };
+      matchQuery.grade = { $regex: new RegExp(`^${escRx(grade.trim())}$`, "i") };
     }
 
     // -------------------------------------------------------------

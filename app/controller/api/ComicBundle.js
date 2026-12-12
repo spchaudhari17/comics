@@ -818,7 +818,8 @@ const getMarketplace = async (req, res) => {
 
 const getMarketplaceStatus = async (req, res) => {
     try {
-        const { userId } = req.body;
+        // 🔒 Hamesha token wale user ka status (body ka userId ignore — kisi aur ki purchases na dikhe)
+        const userId = req.user?.login_data?._id;
 
         if (!userId) {
             return res.status(400).json({

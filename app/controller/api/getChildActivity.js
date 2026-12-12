@@ -1,6 +1,7 @@
 
 const mongoose = require("mongoose");
 const User = require("../../models/User");
+const ParentChild = require("../../models/ParentChild");
 const Comic = require("../../models/Comic");
 const ComicView = require("../../models/ComicView");
 const Quiz = require("../../models/Quiz");
@@ -21,6 +22,18 @@ const getChildActivity = async (req, res) => {
 
         if (!mongoose.Types.ObjectId.isValid(childId)) {
             return res.status(400).json({ error: "Invalid childId" });
+        }
+
+        // 🔒 Sirf linked parent, child khud, ya admin hi activity dekh sakta hai
+        const requesterId = String(req.user?.login_data?._id || "");
+        if (requesterId !== String(childId)) {
+            const isLinkedParent = await ParentChild.exists({ parentId: requesterId, childId });
+            if (!isLinkedParent) {
+                const requester = await User.findById(requesterId).select("userType").lean();
+                if (!requester || requester.userType !== "admin") {
+                    return res.status(403).json({ error: "You are not allowed to view this child's activity" });
+                }
+            }
         }
 
         // 1️⃣ Child info

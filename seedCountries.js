@@ -2,7 +2,8 @@ const mongoose = require('mongoose');
 const axios = require('axios');
 const Country = require('./app/models/Country');
 
-const MONGO_URI = 'mongodb+srv://shubham:shubham@cluster0.e5aknxd.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0';
+require('dotenv').config();
+const MONGO_URI = process.env.MONGODB_URI; // password code me nahi
 
 async function seedCountries() {
   try {

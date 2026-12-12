@@ -1,7 +1,8 @@
 const User = require("../models/User");
 
-// `authentication` ke baad lagao. Role DB se check hota hai (token ka purana role trust nahi karte).
-const isAdmin = async (req, res, next) => {
+// `authentication` ke baad lagao. Role hamesha DB se check hota hai
+// (token me purana role ho sakta hai, usko trust nahi karte).
+const requireRoles = (roles) => async (req, res, next) => {
     try {
         const userId = req.user?.login_data?._id;
         if (!userId) {
@@ -9,14 +10,21 @@ const isAdmin = async (req, res, next) => {
         }
 
         const user = await User.findById(userId).select("userType");
-        if (!user || user.userType !== "admin") {
-            return res.status(403).send({ error: true, message: "Admin access required", message_desc: "Forbidden", data: {} });
+        if (!user || !roles.includes(user.userType)) {
+            return res.status(403).send({ error: true, message: "Access denied", message_desc: "Forbidden", data: {} });
         }
 
+        req.currentUserType = user.userType;
         next();
     } catch (e) {
-        return res.status(403).send({ error: true, message: "Admin access required", message_desc: "Forbidden", data: {} });
+        return res.status(403).send({ error: true, message: "Access denied", message_desc: "Forbidden", data: {} });
     }
 };
 
-module.exports = { isAdmin };
+// Sirf admin
+const isAdmin = requireRoles(["admin"]);
+
+// Admin panel (admin + moderator) — comics review, contacts
+const isAdminPanel = requireRoles(["admin", "moderator"]);
+
+module.exports = { isAdmin, isAdminPanel, requireRoles };

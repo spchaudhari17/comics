@@ -1,3 +1,4 @@
+const { escapeRegex: escRx } = require("../../../utils/escapeRegex");
 const OpenAI = require("openai");
 const axios = require("axios");
 const path = require("path");
@@ -1862,7 +1863,7 @@ const listComicsforPublic = async (req, res) => {
         if (subjectId && mongoose.Types.ObjectId.isValid(subjectId)) {
             matchStage.subjectId = new mongoose.Types.ObjectId(subjectId);
         }
-        if (concept) matchStage.concept = { $regex: concept.trim(), $options: "i" };
+        if (concept) matchStage.concept = { $regex: escRx(String(concept).trim()), $options: "i" };
 
         const comics = await Comic.aggregate([
             { $match: matchStage },
@@ -2298,6 +2299,16 @@ const deleteComic = async (req, res) => {
         const comic = await Comic.findById(id);
         if (!comic) {
             return res.status(404).json({ error: "Comic not found" });
+        }
+
+        // 🔒 Sirf comic ka owner ya admin panel (admin/moderator) delete kar sakta hai
+        const requesterId = String(req.user?.login_data?._id || "");
+        const isOwner = comic.user_id && String(comic.user_id) === requesterId;
+        if (!isOwner) {
+            const requester = await User.findById(requesterId).select("userType").lean();
+            if (!requester || !["admin", "moderator"].includes(requester.userType)) {
+                return res.status(403).json({ error: "You are not allowed to delete this comic" });
+            }
         }
 
         // Find all pages for this comic
