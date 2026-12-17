@@ -30,6 +30,13 @@ const { createCoupon, getCoupons, getCouponDetails, updateCoupon, deleteCoupon, 
 const { createFoundingTeacherCheckout, getFoundingTeacher, getFoundingTeacherPayment } = require('../app/controller/api/foundingTeacherController');
 const { getMyCredits, createCreditCheckout } = require('../app/controller/api/creditController');
 const { generateBundleThumbnail, uploadBundleThumbnail, getMyBundleThumbnails } = require('../app/controller/api/bundleThumbnailController');
+const { getCatalogue, getMyLibrary, borrow: borrowLibraryBundle, getReturnPreview, returnBorrowed, replaceBorrowed, getLibraryBundle, getMyLibraryBundleIds } = require('../app/controller/api/libraryController');
+const libraryAdmin = require('../app/controller/api/admin/libraryAdminController');
+const { requireRoles } = require('../app/middileware/isAdmin');
+const { LIBRARY_ROLES } = require('../utils/library');
+
+// Library sirf teachers (web "user") + admin. Role DB se check hota hai.
+const isLibraryUser = requireRoles(LIBRARY_ROLES);
 
 
 
@@ -287,6 +294,30 @@ router.delete("/admin/coupon-banner/delete/:bannerId", authentication, isAdmin, 
 router.get("/coupon-banner/active", getActiveCouponBanner);
 
 //******************************** subscription ends routes routes started from here ***************************** */
+
+//******************************** Kridemy Library (free plan) ***************************** */
+
+// Catalogue public hai (login ke bina browse)
+router.get("/library/catalogue", getCatalogue);
+
+router.get("/library/me", authentication, isLibraryUser, getMyLibrary);
+router.get("/library/my-bundle-ids", authentication, isLibraryUser, getMyLibraryBundleIds);
+router.get("/library/bundle/:bundleId", authentication, isLibraryUser, getLibraryBundle);
+router.post("/library/borrow", authentication, isLibraryUser, borrowLibraryBundle);
+router.get("/library/return-preview/:bundleId", authentication, isLibraryUser, getReturnPreview);
+router.post("/library/return", authentication, isLibraryUser, returnBorrowed);
+router.post("/library/replace", authentication, isLibraryUser, replaceBorrowed);
+
+// Admin
+router.get("/admin/library/settings", authentication, isAdmin, libraryAdmin.getSettings);
+router.put("/admin/library/settings", authentication, isAdmin, libraryAdmin.updateSettings);
+router.get("/admin/library/overview", authentication, isAdmin, libraryAdmin.getOverview);
+router.get("/admin/library/items", authentication, isAdmin, libraryAdmin.listItems);
+router.get("/admin/library/candidates", authentication, isAdmin, libraryAdmin.listCandidates);
+router.post("/admin/library/items", authentication, isAdmin, libraryAdmin.addItems);
+router.put("/admin/library/items/:itemId", authentication, isAdmin, libraryAdmin.updateItem);
+router.delete("/admin/library/items/:itemId", authentication, isAdmin, libraryAdmin.removeItem);
+router.get("/admin/library/items/:itemId/borrowers", authentication, isAdmin, libraryAdmin.listBorrowers);
 
 router.get("/user/credits", authentication, getMyCredits);
 router.post("/user/credits/checkout", authentication, createCreditCheckout);

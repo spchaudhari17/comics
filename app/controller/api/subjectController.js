@@ -12,6 +12,7 @@ const HardcoreQuizSubmission = require("../../models/HardcoreQuizSubmission");
 const ComicView = require("../../models/ComicView");
 const HardcoreQuizUserAttempt = require("../../models/HardcoreQuizUserAttempt");
 const Purchase = require("../../models/Purchase");
+const { getBorrowedComicIdsForStudentView } = require("../../../utils/library");
 
 const createSubject = async (req, res) => {
   try {
@@ -753,6 +754,11 @@ const getAllSubjects = async (req, res) => {
       purchasedComicIds = purchases.flatMap(
         (purchase) => purchase.comics || []
       );
+
+      // Kridemy Library: teacher ke borrowed bundles ki comics bhi students ko
+      // (return hote hi apne aap hat jati hain; student capacity ke bahar ho to nahi)
+      const borrowedComicIds = await getBorrowedComicIdsForStudentView(teacherId, userId);
+      purchasedComicIds = [...purchasedComicIds, ...borrowedComicIds];
 
       console.log(
         "Purchased Comic IDs:",
@@ -1508,6 +1514,11 @@ const getConceptsBySubject = async (req, res) => {
       purchasedComicIds = purchases.flatMap(
         (purchase) => purchase.comics || []
       );
+
+      // Kridemy Library: teacher ke borrowed bundles ki comics
+      // (userId optional - app bheje to student capacity check hota hai)
+      const borrowedComicIds = await getBorrowedComicIdsForStudentView(teacherId, req.query.userId);
+      purchasedComicIds = [...purchasedComicIds, ...borrowedComicIds];
 
       console.log(
         "Teacher ID:",

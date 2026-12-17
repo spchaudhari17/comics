@@ -25,6 +25,8 @@ const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const isValidId = (v) => mongoose.Types.ObjectId.isValid(v);
 const { getBundleThumbnail } = require("../../../utils/bundleThumbnail");
 const GeneratedThumbnail = require("../../models/GeneratedThumbnail");
+const LibraryItem = require("../../models/LibraryItem");
+const { hasBorrowedComic, getActiveBorrowedBundleIds } = require("../../../utils/library");
 
 // Custom cover check (AI ya upload): kuch nahi bheja -> null, galat -> false, sahi -> thumbnail doc
 // AI wali: isi bundle ki kisi comic se bani honi chahiye. Upload wali: sirf teacher ki apni.
@@ -62,24 +64,31 @@ const getPageStats = async (comicIds) => {
     return new Map(stats.map((s) => [String(s._id), s]));
 };
 
-// Comic ka access: owner teacher, admin/moderator, ya kisi bundle ka buyer
-const hasComicAccess = async (user, comic) => {
-    if (!user?._id) return false;
-    if (String(comic.user_id) === String(user._id)) return true;
-    if (ADMIN_ROLES.includes(user.userType)) return true;
+// Comic ka access source: "own" | "admin" | "purchased" | "borrowed" | null
+// borrowed (Kridemy Library) sirf tab jab allowBorrowed = true (reader haan, PDF nahi)
+const getComicAccessSource = async (user, comic, { allowBorrowed = false } = {}) => {
+    if (!user?._id) return null;
+    if (String(comic.user_id) === String(user._id)) return "own";
+    if (ADMIN_ROLES.includes(user.userType)) return "admin";
 
     // Ek comic multiple bundles me ho sakti hai
     const bundleIds = await ComicBundle.find({ comics: comic._id }).distinct("_id");
-    if (!bundleIds.length) return false;
+    if (!bundleIds.length) return null;
 
     const purchase = await Purchase.exists({
         userId: user._id,
         bundleId: { $in: bundleIds },
         paymentStatus: "success"
     });
+    if (purchase) return "purchased";
 
-    return !!purchase;
+    if (allowBorrowed && (await hasBorrowedComic(user._id, comic._id))) return "borrowed";
+
+    return null;
 };
+
+// Comic ka access: owner teacher, admin/moderator, ya kisi bundle ka buyer
+const hasComicAccess = async (user, comic) => !!(await getComicAccessSource(user, comic));
 
 
 // =====================================================================
@@ -216,6 +225,14 @@ const deleteBundle = async (req, res) => {
             return res.status(400).json({
                 error: true,
                 message: "Published bundles can't be deleted"
+            });
+        }
+
+        // Kridemy Library me hai to teachers/students use kar rahe ho sakte hain
+        if (await LibraryItem.exists({ bundleId: bundle._id })) {
+            return res.status(400).json({
+                error: true,
+                message: "This bundle is part of the Kridemy Library and can't be deleted"
             });
         }
 
@@ -555,6 +572,14 @@ const updateBundle = async (req, res) => {
                 });
             }
 
+            // Library bundle (draft bhi ho) se comic hatane par borrowers ka content gayab hoga
+            if (removedIds.length > 0 && (await LibraryItem.exists({ bundleId: bundle._id }))) {
+                return res.status(400).json({
+                    error: true,
+                    message: "Comics can't be removed from a Kridemy Library bundle. You can only add new comics."
+                });
+            }
+
             bundle.comics = newIds;
             bundle.isBundle = newIds.length > 1;
         }
@@ -847,10 +872,14 @@ const getMarketplaceStatus = async (req, res) => {
             teacherId: userId
         }).distinct("_id");
 
+        // Kridemy Library se borrowed (naya field, purane clients ignore karenge)
+        const borrowedBundleIds = await getActiveBorrowedBundleIds(userId);
+
         return res.json({
             error: false,
             purchasedBundleIds,
-            ownBundleIds
+            ownBundleIds,
+            borrowedBundleIds
         });
 
     } catch (err) {
@@ -1172,12 +1201,17 @@ const getComicReader = async (req, res) => {
 
         // 🔒 Access check (pehle comment out tha: koi bhi kisi ki bhi
         //    comic + quiz answers dekh sakta tha)
-        if (!(await hasComicAccess(req.user.login_data, comic))) {
+        // Library se borrowed comic bhi padh sakte hain (PDF nahi)
+        const accessSource = await getComicAccessSource(req.user.login_data, comic, { allowBorrowed: true });
+        if (!accessSource) {
             return res.status(403).json({
                 error: true,
                 message: "Access denied. Please purchase this bundle."
             });
         }
+
+        // Borrowed comic: purani PDF ka seedha link bhi nahi
+        if (accessSource === "borrowed") delete comic.pdfUrl;
 
         // Saara content parallel me
         const [pages, faqs, facts, quiz, hardcoreQuiz] = await Promise.all([
@@ -1206,7 +1240,12 @@ const getComicReader = async (req, res) => {
                 faqs,
                 facts,
                 quiz,
-                hardcoreQuiz
+                hardcoreQuiz,
+                // Naya field: frontend isse PDF button chhupata hai
+                access: {
+                    source: accessSource,
+                    canDownloadPdf: accessSource !== "borrowed"
+                }
             }
         });
 
@@ -1506,9 +1545,14 @@ const downloadComicPdf = async (req, res) => {
         }
 
         if (!(await hasComicAccess(req.user.login_data, comic))) {
+            // Library se borrowed hai -> PDF nahi milti (sirf permanent resources)
+            const borrowed = await hasBorrowedComic(req.user.login_data._id, comic._id);
             return res.status(403).json({
                 error: true,
-                message: "Access denied. Please purchase this bundle."
+                code: borrowed ? "PDF_NOT_AVAILABLE_FOR_BORROWED" : undefined,
+                message: borrowed
+                    ? "PDF downloads are not available for borrowed library bundles. Buy the bundle permanently to download it."
+                    : "Access denied. Please purchase this bundle."
             });
         }
 

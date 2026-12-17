@@ -1,5 +1,6 @@
 const Subscription = require("../app/models/Subscription");
 const User = require("../app/models/User");
+const { getLibrarySettings } = require("./library");
 
 const getUserAccess = async (userId) => {
 
@@ -23,6 +24,19 @@ const getUserAccess = async (userId) => {
 
   // 🆓 FREE
   if (!sub) {
+    // Kridemy Library free plan: bina subscription ke bhi students (limit admin settings se, default 20).
+    // Library band ho to pehle jaisa (students nahi).
+    const library = await getLibrarySettings();
+    if (library.enabled) {
+      return {
+        type: "FREE",
+        comicsAllowed: true,
+        comicsPerWeek: 1,
+        studentsAllowed: true,
+        studentsLimit: library.plans.free.studentLimit
+      };
+    }
+
     return {
       type: "FREE",
       comicsAllowed: true,

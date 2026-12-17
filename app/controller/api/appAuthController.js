@@ -906,6 +906,23 @@ const addStudentByUsername = async (req, res) => {
       });
     }
 
+    // Student limit (free library plan me 20). Sirf tab jab plan me number wali limit ho,
+    // baaki plans ka behaviour pehle jaisa.
+    const access = await getUserAccess(teacherId);
+    if (access.type !== "UNLIMITED" && Number.isFinite(access.studentsLimit)) {
+      const currentStudentsCount = await Users.countDocuments({
+        createdBy: teacherId,
+        userType: "student",
+      });
+
+      if (currentStudentsCount >= access.studentsLimit) {
+        return res.status(403).send({
+          error: true,
+          message: `Student limit reached. Maximum allowed: ${access.studentsLimit}`,
+        });
+      }
+    }
+
     // teacher add karo existing student me
     await Users.updateOne(
       { _id: student._id },
