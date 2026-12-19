@@ -469,7 +469,7 @@ const buildReturnPreview = async (teacherId, bundleId) => {
         warnings.push(`${studentsActiveLast24h} student${studentsActiveLast24h === 1 ? " used" : "s used"} this bundle in the last 24 hours.`);
     }
     if (!usage.firstBorrowFree && !usage.replacementsUnlimited && usage.remainingReplacements === 0) {
-        warnings.push(`You have no replacements left this month, so you won't be able to borrow another bundle until ${usage.replacementsResetAt.toDateString()}.`);
+        warnings.push(`You have no swaps left this month, so you won't be able to borrow another bundle until ${lib.formatResetDate(usage.replacementsResetAt)}.`);
     }
 
     return {
@@ -572,7 +572,7 @@ const replaceBorrowed = async (req, res) => {
         if (!usage.firstBorrowFree && !usage.replacementsUnlimited && usage.remainingReplacements <= 0) {
             throw new lib.LibraryError(
                 "REPLACEMENTS_EXHAUSTED",
-                `You have used all ${usage.monthlyReplacements} bundle replacements for this month. They reset on ${usage.replacementsResetAt.toDateString()}.`,
+                `You have used all ${usage.monthlyReplacements} swaps for this month. You can swap again from ${lib.formatResetDate(usage.replacementsResetAt)}.`,
                 409,
                 { usage, canUpgrade: true }
             );

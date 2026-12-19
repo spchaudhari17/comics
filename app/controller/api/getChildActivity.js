@@ -24,11 +24,14 @@ const getChildActivity = async (req, res) => {
             return res.status(400).json({ error: "Invalid childId" });
         }
 
-        // 🔒 Sirf linked parent, child khud, ya admin hi activity dekh sakta hai
+        // 🔒 Sirf linked parent, child khud, child ka teacher, ya admin hi activity dekh sakta hai
         const requesterId = String(req.user?.login_data?._id || "");
         if (requesterId !== String(childId)) {
             const isLinkedParent = await ParentChild.exists({ parentId: requesterId, childId });
-            if (!isLinkedParent) {
+            // Teacher: student uski class me ho (createdBy me teacher) - doosre teacher ka student nahi
+            const isOwnStudent = !isLinkedParent && mongoose.Types.ObjectId.isValid(requesterId)
+                && await User.exists({ _id: childId, userType: "student", createdBy: requesterId });
+            if (!isLinkedParent && !isOwnStudent) {
                 const requester = await User.findById(requesterId).select("userType").lean();
                 if (!requester || requester.userType !== "admin") {
                     return res.status(403).json({ error: "You are not allowed to view this child's activity" });

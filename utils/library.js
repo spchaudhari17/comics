@@ -36,13 +36,36 @@ const toObjectId = (id) => new mongoose.Types.ObjectId(String(id));
 const isValidId = (v) => mongoose.Types.ObjectId.isValid(String(v || ""));
 
 // ---------------------------------------------------------------------
-// Month period (UTC). Koi cron nahi: period badla to replacements 0.
+// Monthly cycle: har teacher ka apna, signup date (anchor) se 1-1 mahina.
+// Example: signup 18 Dec -> reset 18 Jan, 18 Feb... Koi cron nahi:
+// cycle badla to replacements 0 (lazy reset).
+// 31 tareekh wala anchor chhote mahine me us mahine ki aakhri tareekh pe.
 // ---------------------------------------------------------------------
-const monthKey = (date = new Date()) =>
-    `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+const addMonthsClamped = (anchor, months) => {
+    const y = anchor.getUTCFullYear();
+    const m = anchor.getUTCMonth() + months;
+    const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(
+        y, m, Math.min(anchor.getUTCDate(), lastDay),
+        anchor.getUTCHours(), anchor.getUTCMinutes(), anchor.getUTCSeconds()
+    ));
+};
 
-const nextResetDate = (date = new Date()) =>
-    new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1));
+// { start, nextReset, key } - abhi wala cycle
+const getCycle = (anchorInput, now = new Date()) => {
+    const anchor = new Date(anchorInput || now);
+    let n = (now.getUTCFullYear() - anchor.getUTCFullYear()) * 12 + (now.getUTCMonth() - anchor.getUTCMonth());
+    if (n < 0) n = 0;
+    if (addMonthsClamped(anchor, n) > now && n > 0) n -= 1;
+    const start = addMonthsClamped(anchor, n);
+    return { start, nextReset: addMonthsClamped(anchor, n + 1), key: start.toISOString() };
+};
+
+// Teacher ki signup date (purane account me na ho to library account ki date)
+const getCycleAnchor = async (userId, account) => {
+    const user = await User.findById(userId).select("createdAt").lean();
+    return user?.createdAt || account?.createdAt || new Date();
+};
 
 // ---------------------------------------------------------------------
 // Settings (30 sec cache; admin update pe turant clear)
@@ -87,6 +110,10 @@ const clearSettingsCache = () => {
     settingsCachedAt = 0;
 };
 
+// Messages me date (UTC, jaise "Jan 18, 2027")
+const formatResetDate = (d) =>
+    new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
 const getPlanLimits = (settings, plan = "free") =>
     settings.plans[plan] || settings.plans.free;
 
@@ -96,7 +123,9 @@ const isUnlimited = (n) => n === UNLIMITED;
 // Account (lazy create + lazy monthly reset)
 // ---------------------------------------------------------------------
 const getAccount = async (userId, { heal = false } = {}) => {
-    const period = monthKey();
+    const anchor = await getCycleAnchor(userId);
+    const cycle = getCycle(anchor);
+    const period = cycle.key;
 
     try {
         await LibraryAccount.updateOne(
@@ -127,7 +156,7 @@ const getAccount = async (userId, { heal = false } = {}) => {
         }
     }
 
-    return account;
+    return account ? { ...account, cycle } : account;
 };
 
 // Teacher ki abhi ki usage + limits (My Library header ke liye)
@@ -145,7 +174,7 @@ const getUsageSummary = (account, settings) => {
         remainingReplacements: replacementsUnlimited
             ? null
             : Math.max(0, limits.monthlyReplacements - account.replacementsUsed),
-        replacementsResetAt: nextResetDate(),
+        replacementsResetAt: account.cycle?.nextReset || getCycle(account.createdAt).nextReset,
         // Pehla borrow abhi baaki hai -> wo replacement me nahi ginega
         firstBorrowFree: !account.firstBorrowAt,
         studentLimit: limits.studentLimit,
@@ -303,14 +332,14 @@ const borrowBundle = async (teacherId, bundleId) => {
     if (countsAsReplacement && limitedReplacements && account.replacementsUsed >= limits.monthlyReplacements) {
         throw new LibraryError(
             "REPLACEMENTS_EXHAUSTED",
-            `You have used all ${limits.monthlyReplacements} bundle replacements for this month. They reset on ${nextResetDate().toDateString()}.`,
+            `You have used all ${limits.monthlyReplacements} swaps for this month. You can swap again from ${formatResetDate(usage.replacementsResetAt)}.`,
             409,
             { usage, canUpgrade: true }
         );
     }
 
     // Atomic: limit check + counter update ek hi query me (do tab se ek saath borrow kare to bhi limit nahi tootegi)
-    const period = monthKey();
+    const period = account.cycle.key;
     const filter = {
         userId: teacherId,
         replacementPeriod: period,
@@ -403,8 +432,8 @@ module.exports = {
     LibraryError,
     toObjectId,
     isValidId,
-    monthKey,
-    nextResetDate,
+    getCycle,
+    formatResetDate,
     getLibrarySettings,
     clearSettingsCache,
     getPlanLimits,
