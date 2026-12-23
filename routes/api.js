@@ -32,6 +32,7 @@ const { getMyCredits, createCreditCheckout } = require('../app/controller/api/cr
 const { generateBundleThumbnail, uploadBundleThumbnail, getMyBundleThumbnails } = require('../app/controller/api/bundleThumbnailController');
 const { getCatalogue, getMyLibrary, borrow: borrowLibraryBundle, getReturnPreview, returnBorrowed, replaceBorrowed, getLibraryBundle, getMyLibraryBundleIds } = require('../app/controller/api/libraryController');
 const libraryAdmin = require('../app/controller/api/admin/libraryAdminController');
+const libraryBilling = require('../app/controller/api/libraryBillingController');
 const { requireRoles } = require('../app/middileware/isAdmin');
 const { LIBRARY_ROLES } = require('../utils/library');
 
@@ -307,6 +308,15 @@ router.post("/library/borrow", authentication, isLibraryUser, borrowLibraryBundl
 router.get("/library/return-preview/:bundleId", authentication, isLibraryUser, getReturnPreview);
 router.post("/library/return", authentication, isLibraryUser, returnBorrowed);
 router.post("/library/replace", authentication, isLibraryUser, replaceBorrowed);
+
+// Paid library plan ($4.99, Stripe). Webhook: routes/libraryWebhookRoutes.js
+router.post("/library/subscribe", authentication, isLibraryUser, libraryBilling.startCheckout);
+router.post("/library/subscription/confirm", authentication, isLibraryUser, libraryBilling.confirmCheckout);
+router.post("/library/subscription/cancel", authentication, isLibraryUser, libraryBilling.cancelSubscription);
+router.post("/library/subscription/resume", authentication, isLibraryUser, libraryBilling.resumeSubscription);
+router.post("/library/subscription/keep-bundle", authentication, isLibraryUser, libraryBilling.setKeepBundle);
+router.post("/library/subscription/update-card", authentication, isLibraryUser, libraryBilling.updateCard);
+router.get("/library/subscription/history", authentication, isLibraryUser, libraryBilling.getBillingHistory);
 
 // Admin
 router.get("/admin/library/settings", authentication, isAdmin, libraryAdmin.getSettings);

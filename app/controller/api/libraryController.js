@@ -387,8 +387,10 @@ const getMyLibrary = async (req, res) => {
                     limit: effectiveStudentLimit === Infinity ? null : effectiveStudentLimit,
                     overLimit: effectiveStudentLimit !== Infinity && studentIds.length > effectiveStudentLimit,
                 },
-                // Paid library plan ($4.99) abhi live nahi hai
-                upgradeAvailable: false,
+                // Free teacher -> $4.99 paid plan le sakta hai
+                upgradeAvailable: settings.enabled && account.plan !== "paid",
+                paidPlan: lib.getPlanLimits(settings, "paid"),
+                freePlan: lib.getPlanLimits(settings, "free"),
                 borrowed,
             },
         });

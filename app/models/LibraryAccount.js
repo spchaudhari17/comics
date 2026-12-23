@@ -22,6 +22,20 @@ const libraryAccountSchema = new Schema({
     firstBorrowAt: { type: Date, default: null },
 
     totalBorrows: { type: Number, default: 0 },
+
+    // ---------------- Paid library plan ($4.99, Stripe) ----------------
+    // Creation/dashboard "Subscription" model se bilkul alag (dono saath chal sakte hain)
+    stripeCustomerId: { type: String, default: null },
+    stripeSubscriptionId: { type: String, default: null, index: true },
+    // Stripe ka status: active | trialing | past_due | unpaid | canceled | incomplete | incomplete_expired
+    subscriptionStatus: { type: String, default: null },
+    currentPeriodStart: { type: Date, default: null },
+    currentPeriodEnd: { type: Date, default: null },
+    cancelAtPeriodEnd: { type: Boolean, default: false },
+    paidSince: { type: Date, default: null },
+    // Downgrade par kaunsa borrowed bundle rakhna hai (teacher cancel ke waqt chunta hai)
+    keepBundleId: { type: Schema.Types.ObjectId, ref: "ComicBundle", default: null },
+    lastDowngradeAt: { type: Date, default: null },
 }, { timestamps: true });
 
 module.exports = mongoose.model("LibraryAccount", libraryAccountSchema);

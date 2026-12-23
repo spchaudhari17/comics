@@ -77,6 +77,8 @@ app.use("/api", webhookRoutes);
 app.use("/api", foundingTeacherwebhookRoutes);
 app.use("/api", editCreditsWebhookRoutes);
 app.use("/api", stripeWebhookRoutes);
+// Kridemy Library ($4.99) webhook - raw body, isliye yahan (bodyParser se pehle)
+app.use("/api", require("./routes/libraryWebhookRoutes.js"));
 
 
 // app.use(cors(corsOptions));

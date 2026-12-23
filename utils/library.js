@@ -8,6 +8,16 @@ const LibrarySettings = require("../app/models/LibrarySettings");
 const LibraryItem = require("../app/models/LibraryItem");
 const LibraryBorrow = require("../app/models/LibraryBorrow");
 const LibraryAccount = require("../app/models/LibraryAccount");
+const LibraryBillingEvent = require("../app/models/LibraryBillingEvent");
+
+// History ke liye event (fail ho to main flow na ruke)
+const logBillingEvent = async (userId, type, stripeSubscriptionId = null, meta = {}) => {
+    try {
+        await LibraryBillingEvent.create({ userId, type, stripeSubscriptionId, meta });
+    } catch (e) {
+        console.log("library billing event log failed:", e?.message);
+    }
+};
 const ComicBundle = require("../app/models/ComicBundle");
 const Purchase = require("../app/models/Purchase");
 const Subscription = require("../app/models/Subscription");
@@ -120,9 +130,212 @@ const getPlanLimits = (settings, plan = "free") =>
 const isUnlimited = (n) => n === UNLIMITED;
 
 // ---------------------------------------------------------------------
+// Paid library plan (Stripe). Creation/dashboard "Subscription" se bilkul alag.
+// ---------------------------------------------------------------------
+// past_due = Stripe card retry kar raha hai -> tab tak paid access chalu
+const PAID_OK_STATUSES = ["active", "trialing", "past_due"];
+// Renewal ka webhook late aaye to turant downgrade na ho
+const PERIOD_GRACE_MS = 6 * 60 * 60 * 1000;
+// Stripe se baat na ho paye to itne din tak paid chalne do, phir free
+const STRIPE_DOWN_GRACE_MS = 3 * 24 * 60 * 60 * 1000;
+
+const LIBRARY_PURCHASE_TYPE = "library_subscription";
+
+const getLibraryPriceId = () => process.env.STRIPE_LIBRARY_PRICE_ID || "price_1Up9hbKGzJOFnjXyS1cbahqd"; // test price ($4.99/month)
+
+const isPaidActive = (account, now = Date.now()) =>
+    !!account &&
+    account.plan === "paid" &&
+    PAID_OK_STATUSES.includes(account.subscriptionStatus) &&
+    !!account.currentPeriodEnd &&
+    new Date(account.currentPeriodEnd).getTime() + PERIOD_GRACE_MS > now;
+
+const toDate = (unix) => (typeof unix === "number" ? new Date(unix * 1000) : null);
+
+// Stripe API naye version me period dates subscription item pe hain
+const readStripePeriod = (stripeSub) => {
+    const item = stripeSub?.items?.data?.[0];
+    return {
+        start: toDate(item?.current_period_start ?? stripeSub?.current_period_start),
+        end: toDate(item?.current_period_end ?? stripeSub?.current_period_end),
+    };
+};
+
+const getStripe = () => require("./stripe");
+
+// Teacher ke students ki activity har borrowed bundle par (downgrade me kaunsa rakhna hai)
+const rankBorrowsByActivity = async (teacherId, borrows) => {
+    if (borrows.length <= 1) return borrows;
+    const ComicView = require("../app/models/ComicView");
+    const Quiz = require("../app/models/Quiz");
+    const QuizSubmission = require("../app/models/QuizSubmission");
+
+    const studentIds = await User.find({ createdBy: teacherId, userType: "student" }).distinct("_id");
+    const bundles = await ComicBundle.find({ _id: { $in: borrows.map((b) => b.bundleId) } }).select("comics").lean();
+    const comicsOf = new Map(bundles.map((b) => [String(b._id), b.comics || []]));
+
+    const scores = new Map();
+    for (const b of borrows) {
+        const comicIds = comicsOf.get(String(b.bundleId)) || [];
+        if (!studentIds.length || !comicIds.length) { scores.set(String(b._id), 0); continue; }
+        const quizIds = await Quiz.find({ comicId: { $in: comicIds } }).distinct("_id");
+        const [views, quizzes] = await Promise.all([
+            ComicView.countDocuments({ comicId: { $in: comicIds }, userId: { $in: studentIds } }),
+            quizIds.length ? QuizSubmission.countDocuments({ quizId: { $in: quizIds }, userId: { $in: studentIds } }) : 0,
+        ]);
+        scores.set(String(b._id), views + quizzes);
+    }
+
+    return [...borrows].sort((a, b) =>
+        (scores.get(String(b._id)) - scores.get(String(a._id))) || (new Date(b.borrowedAt) - new Date(a.borrowedAt))
+    );
+};
+
+// Paid -> Free. Teacher ka chuna hua bundle (ya sabse zyada use hone wala) rehta hai,
+// baaki return (history + student data safe). Students delete nahi hote.
+const downgradeToFree = async (userId, { reason = "expired" } = {}) => {
+    const claimed = await LibraryAccount.findOneAndUpdate(
+        { userId, plan: "paid" },
+        { $set: { plan: "free", lastDowngradeAt: new Date(), cancelAtPeriodEnd: false } },
+        { new: false }
+    ).lean();
+    if (!claimed) return null; // pehle hi free (dusri request ne kar diya)
+
+    const settings = await getLibrarySettings();
+    const keepCount = Math.max(1, getPlanLimits(settings, "free").activeBundles);
+
+    const active = await LibraryBorrow.find({ teacherId: userId, status: "active" }).lean();
+    let ordered = await rankBorrowsByActivity(userId, active);
+    if (claimed.keepBundleId) {
+        const chosen = ordered.find((b) => String(b.bundleId) === String(claimed.keepBundleId));
+        if (chosen) ordered = [chosen, ...ordered.filter((b) => b !== chosen)];
+    }
+    const toReturn = ordered.slice(keepCount);
+
+    if (toReturn.length) {
+        await LibraryBorrow.updateMany(
+            { _id: { $in: toReturn.map((b) => b._id) }, status: "active" },
+            { $set: { status: "returned", returnedAt: new Date(), returnReason: "downgraded" } }
+        );
+    }
+
+    // Free plan ke swaps naye sire se (signup cycle)
+    const anchor = await getCycleAnchor(userId);
+    const remaining = await LibraryBorrow.countDocuments({ teacherId: userId, status: "active" });
+    await LibraryAccount.updateOne(
+        { userId },
+        {
+            $set: {
+                activeCount: remaining,
+                keepBundleId: null,
+                replacementPeriod: getCycle(anchor).key,
+                replacementsUsed: 0,
+                firstBorrowAt: claimed.firstBorrowAt || new Date(),
+            },
+        }
+    );
+
+    console.log(`📚 Library downgrade (${reason}) user=${userId} kept=${Math.min(keepCount, active.length)} returned=${toReturn.length}`);
+    await logBillingEvent(userId, "moved_to_free", claimed.stripeSubscriptionId, {
+        reason,
+        kept: Math.min(keepCount, active.length),
+        returned: toReturn.length,
+    });
+    return { kept: Math.min(keepCount, active.length), returned: toReturn.length };
+};
+
+// Stripe subscription -> LibraryAccount. Webhook aur checkout-success dono yahi use karte hain.
+const syncFromStripeSubscription = async (stripeSub, userIdHint = null) => {
+    const userId = stripeSub?.metadata?.libraryUserId || userIdHint;
+    if (!userId || !isValidId(userId)) return null;
+
+    const priceOk = (stripeSub.items?.data || []).some((i) => i.price?.id === getLibraryPriceId());
+    if (!priceOk && stripeSub.metadata?.purchaseType !== LIBRARY_PURCHASE_TYPE) return null;
+
+    await getAccount(userId, { skipPlanCheck: true });
+
+    const existing = await LibraryAccount.findOne({ userId }).lean();
+    // Purana (replace ho chuka) subscription naye ko overwrite na kare
+    if (existing?.stripeSubscriptionId && existing.stripeSubscriptionId !== stripeSub.id
+        && isPaidActive(existing) && stripeSub.status === "canceled") {
+        return existing;
+    }
+
+    const { start, end } = readStripePeriod(stripeSub);
+    const paidNow = PAID_OK_STATUSES.includes(stripeSub.status) && end && end.getTime() > Date.now();
+
+    // State badla -> history event
+    const wasPaid = existing?.plan === "paid";
+    if (paidNow && (!wasPaid || existing.stripeSubscriptionId !== stripeSub.id)) {
+        await logBillingEvent(userId, "upgraded", stripeSub.id);
+    } else if (paidNow && wasPaid) {
+        if (stripeSub.cancel_at_period_end && !existing.cancelAtPeriodEnd) {
+            await logBillingEvent(userId, "cancel_scheduled", stripeSub.id, { endsAt: end });
+        } else if (!stripeSub.cancel_at_period_end && existing.cancelAtPeriodEnd) {
+            await logBillingEvent(userId, "resumed", stripeSub.id);
+        }
+    }
+    if (stripeSub.status === "past_due" && existing?.subscriptionStatus !== "past_due") {
+        await logBillingEvent(userId, "payment_failed", stripeSub.id);
+    }
+
+    if (paidNow) {
+        await LibraryAccount.updateOne(
+            { userId },
+            {
+                $set: {
+                    plan: "paid",
+                    stripeSubscriptionId: stripeSub.id,
+                    stripeCustomerId: typeof stripeSub.customer === "string" ? stripeSub.customer : stripeSub.customer?.id,
+                    subscriptionStatus: stripeSub.status,
+                    currentPeriodStart: start,
+                    currentPeriodEnd: end,
+                    cancelAtPeriodEnd: !!stripeSub.cancel_at_period_end,
+                    paidSince: existing?.plan === "paid" && existing.paidSince ? existing.paidSince : new Date(),
+                },
+            }
+        );
+    } else {
+        await LibraryAccount.updateOne(
+            { userId },
+            { $set: { subscriptionStatus: stripeSub.status, cancelAtPeriodEnd: !!stripeSub.cancel_at_period_end, currentPeriodEnd: end || existing?.currentPeriodEnd } }
+        );
+        // incomplete = pehli payment hui hi nahi -> kabhi paid tha hi nahi
+        if (existing?.plan === "paid" && !["incomplete"].includes(stripeSub.status)) {
+            await downgradeToFree(userId, { reason: stripeSub.status });
+        }
+    }
+
+    return LibraryAccount.findOne({ userId }).lean();
+};
+
+// Period khatam ho gaya par webhook nahi aaya -> Stripe se puchho, phir hi downgrade
+const ensurePlanCurrent = async (account) => {
+    if (!account || account.plan !== "paid" || isPaidActive(account)) return;
+
+    if (account.stripeSubscriptionId) {
+        try {
+            const stripeSub = await getStripe().subscriptions.retrieve(account.stripeSubscriptionId);
+            await syncFromStripeSubscription(stripeSub, account.userId);
+            return;
+        } catch (e) {
+            console.log("library: stripe check failed", e?.message);
+            const end = account.currentPeriodEnd ? new Date(account.currentPeriodEnd).getTime() : 0;
+            if (Date.now() < end + STRIPE_DOWN_GRACE_MS) return; // thoda ruko
+        }
+    }
+    await downgradeToFree(account.userId, { reason: "period_ended" });
+};
+
+// ---------------------------------------------------------------------
 // Account (lazy create + lazy monthly reset)
 // ---------------------------------------------------------------------
-const getAccount = async (userId, { heal = false } = {}) => {
+const getAccount = async (userId, { heal = false, skipPlanCheck = false } = {}) => {
+    if (!skipPlanCheck) {
+        const current = await LibraryAccount.findOne({ userId }).lean();
+        if (current?.plan === "paid" && !isPaidActive(current)) await ensurePlanCurrent(current);
+    }
+
     const anchor = await getCycleAnchor(userId);
     const cycle = getCycle(anchor);
     const period = cycle.key;
@@ -178,6 +391,16 @@ const getUsageSummary = (account, settings) => {
         // Pehla borrow abhi baaki hai -> wo replacement me nahi ginega
         firstBorrowFree: !account.firstBorrowAt,
         studentLimit: limits.studentLimit,
+        subscription: account.plan === "paid" || account.stripeSubscriptionId
+            ? {
+                status: account.subscriptionStatus,
+                currentPeriodEnd: account.currentPeriodEnd,
+                cancelAtPeriodEnd: !!account.cancelAtPeriodEnd,
+                keepBundleId: account.keepBundleId || null,
+                paidSince: account.paidSince,
+                paymentIssue: account.subscriptionStatus === "past_due",
+            }
+            : null,
     };
 };
 
@@ -195,12 +418,12 @@ const getEffectiveStudentLimit = async (teacherId, settings) => {
             status: { $in: ["active", "to_cancel"] },
             endDate: { $gte: new Date() },
         }).select("studentsLimit").lean(),
-        LibraryAccount.findOne({ userId: teacherId }).select("plan").lean(),
+        LibraryAccount.findOne({ userId: teacherId }).select("plan subscriptionStatus currentPeriodEnd").lean(),
     ]);
 
     if (user?.isUnlimited) return Infinity;
 
-    const libraryLimit = getPlanLimits(s, account?.plan || "free").studentLimit;
+    const libraryLimit = getPlanLimits(s, isPaidActive(account) ? "paid" : "free").studentLimit;
     const subLimit = Number(sub?.studentsLimit) || 0;
 
     // Subscription hai par uski limit set nahi (purana data) -> pehle jaisa unlimited
@@ -427,6 +650,14 @@ const restoreBorrow = async (borrow) => {
 };
 
 module.exports = {
+    PAID_OK_STATUSES,
+    LIBRARY_PURCHASE_TYPE,
+    getLibraryPriceId,
+    isPaidActive,
+    readStripePeriod,
+    syncFromStripeSubscription,
+    downgradeToFree,
+    ensurePlanCurrent,
     UNLIMITED,
     LIBRARY_ROLES,
     LibraryError,

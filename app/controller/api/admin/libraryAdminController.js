@@ -136,9 +136,10 @@ const getOverview = async (req, res) => {
             ]),
         ]);
 
-        const [freeUsers, libraryComicIds] = await Promise.all([
+        const [freeUsers, libraryComicIds, paidSubscribers] = await Promise.all([
             LibraryAccount.countDocuments({ plan: "free", firstBorrowAt: { $ne: null } }),
             LibraryItem.distinct("bundleId").then((ids) => ComicBundle.find({ _id: { $in: ids } }).distinct("comics")),
+            LibraryAccount.countDocuments({ plan: "paid" }),
         ]);
 
         return res.json({
@@ -150,6 +151,7 @@ const getOverview = async (req, res) => {
                 activeBorrows,
                 teachersBorrowing: teachersBorrowing.length,
                 freeUsersWhoBorrowed: freeUsers,
+                paidSubscribers,
                 totalBorrowsAllTime: totalBorrows,
                 mostBorrowed: top,
             },

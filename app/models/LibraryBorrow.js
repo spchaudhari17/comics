@@ -23,7 +23,7 @@ const libraryBorrowSchema = new Schema({
     returnedAt: { type: Date, default: null },
     returnReason: {
         type: String,
-        enum: [null, "teacher", "replaced", "admin_removed"],
+        enum: [null, "teacher", "replaced", "admin_removed", "downgraded"],
         default: null
     },
 }, { timestamps: true });

@@ -1,6 +1,7 @@
 const Subscription = require("../app/models/Subscription");
 const User = require("../app/models/User");
-const { getLibrarySettings } = require("./library");
+const { getLibrarySettings, isPaidActive } = require("./library");
+const LibraryAccount = require("../app/models/LibraryAccount");
 
 const getUserAccess = async (userId) => {
 
@@ -33,7 +34,10 @@ const getUserAccess = async (userId) => {
         comicsAllowed: true,
         comicsPerWeek: 1,
         studentsAllowed: true,
-        studentsLimit: library.plans.free.studentLimit
+        // Paid library ($4.99) ho to uski limit, warna free
+        studentsLimit: isPaidActive(await LibraryAccount.findOne({ userId }).lean())
+          ? library.plans.paid.studentLimit
+          : library.plans.free.studentLimit
       };
     }
 
